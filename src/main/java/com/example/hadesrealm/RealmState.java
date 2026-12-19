@@ -1,0 +1,122 @@
+package com.example.hadesrealm;
+
+import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
+import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
+import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.metadata.MetadataValue;
+import org.bukkit.plugin.Plugin;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Who is "in Hades" right now. Updated once per tick on the main thread; the packet
+ * threads only read the concurrent snapshots below.
+ */
+public final class RealmState {
+    public record Transitions(List<Player> entered, List<Player> left) {}
+
+    public final Plugin hades;
+    private final Plugin addon;
+    private final NamespacedKey medallionKey;
+    private Object vanish;
+    private Method isVanished;
+
+    private final Set<UUID> active = ConcurrentHashMap.newKeySet();
+    private final Map<Integer, UUID> byEntityId = new ConcurrentHashMap<>();
+    private final Map<UUID, double[]> positions = new ConcurrentHashMap<>();
+    private final Map<UUID, Integer> held = new ConcurrentHashMap<>();
+
+    public RealmState(Plugin addon, Plugin hades) {
+        this.addon = addon;
+        this.hades = hades;
+        this.medallionKey = new NamespacedKey(hades, "hades_medallion");
+        try {
+            // HadesMedallionPlugin has a "vanish" field (HadesVanish) with isVanished(Player):
+            // that is exactly "holding the medallion and not in combat".
+            Field f = hades.getClass().getDeclaredField("vanish");
+            f.setAccessible(true);
+            vanish = f.get(hades);
+            for (Method m : vanish.getClass().getDeclaredMethods()) {
+                if (m.getName().equals("isVanished") && m.getParameterCount() == 1) {
+                    m.setAccessible(true);
+                    isVanished = m;
+                }
+            }
+        } catch (Exception ex) {
+            addon.getLogger().warning("Could not link HadesVanish (" + ex + "); using fallback detection.");
+        }
+    }
+
+    public boolean isActive(UUID id) { return active.contains(id); }
+    public UUID uuidOf(int entityId) { return byEntityId.get(entityId); }
+    public int heldSlot(UUID id) { return held.getOrDefault(id, 0); }
+    public void setHeld(UUID id, int slot) { held.put(id, slot); }
+
+    public boolean nearActive(double x, double y, double z, double r) {
+        double r2 = r * r;
+        for (double[] p : positions.values()) {
+            double dx = p[0] - x, dy = p[1] - y, dz = p[2] - z;
+            if (dx * dx + dy * dy + dz * dz <= r2) return true;
+        }
+        return false;
+    }
+
+    public boolean isMedallion(ItemStack s) {
+        if (s == null || s.getType() != Material.WARPED_FUNGUS_ON_A_STICK) return false;
+        ItemMeta m = s.getItemMeta();
+        return m != null && m.getPersistentDataContainer().getKeys().contains(medallionKey);
+    }
+
+    private boolean compute(Player p) {
+        if (p.isDead() || p.getGameMode() == GameMode.SPECTATOR) return false;
+        if (isVanished != null) {
+            try { return (boolean) isVanished.invoke(vanish, p); } catch (Exception ignored) {}
+        }
+        boolean holding = isMedallion(p.getInventory().getItemInMainHand()) || isMedallion(p.getInventory().getItemInOffHand());
+        if (!holding) return false;
+        for (MetadataValue mv : p.getMetadata("combatsystem_combat_until")) {
+            if (mv.asLong() > System.currentTimeMillis()) return false;
+        }
+        return true;
+    }
+
+    public Transitions tick() {
+        List<Player> entered = new ArrayList<>(), left = new ArrayList<>();
+        Set<UUID> online = new HashSet<>();
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            UUID id = p.getUniqueId();
+            online.add(id);
+            boolean now = compute(p), was = active.contains(id);
+            if (now && !was) { active.add(id); entered.add(p); }
+            if (!now && was) {
+                active.remove(id);
+                byEntityId.remove(p.getEntityId());
+                positions.remove(id);
+                held.remove(id);
+                left.add(p);
+            }
+            if (now) {
+                byEntityId.put(p.getEntityId(), id);
+                held.put(id, p.getInventory().getHeldItemSlot());
+                Location l = p.getLocation();
+                positions.put(id, new double[]{l.getX(), l.getY(), l.getZ()});
+            }
+        }
+        for (UUID id : new ArrayList<>(active)) {
+            if (!online.contains(id)) {
+                active.remove(id);
+                positions.remove(id);
+                byEntityId.values().removeIf(id::equals);
+            }
+        }
+        return new Transitions(entered, left);
+    }
+}

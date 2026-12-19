@@ -1,0 +1,4 @@
+# Red full-screen overlay for players in Hades (works on any graphics setting).
+# Needs assets/hadesrealm/textures/misc/red_overlay.png in your server resource pack
+# (see README). Without that texture the client draws a purple/black "missing texture" screen.
+red-overlay: true
