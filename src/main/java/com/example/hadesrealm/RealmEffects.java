@@ -1,0 +1,258 @@
+package com.example.hadesrealm;
+
+import org.bukkit.*;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.Player;
+import org.bukkit.entity.Projectile;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.player.PlayerItemHeldEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import com.destroystokyo.paper.profile.PlayerProfile;
+import org.bukkit.plugin.java.JavaPlugin;
+import io.papermc.paper.chat.ChatRenderer;
+import io.papermc.paper.event.player.AsyncChatEvent;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
+import org.bukkit.projectiles.ProjectileSource;
+
+import java.util.*;
+
+/** Red border tint, fixed night, ambient sounds, shadow particles, mutual visibility, no friendly damage. */
+public final class RealmEffects implements Runnable, Listener {
+    private static final Sound[] AMBIENT = {
+            Sound.ENTITY_CREEPER_PRIMED, Sound.AMBIENT_CAVE,
+            Sound.ENTITY_VEX_AMBIENT, Sound.ENTITY_VEX_CHARGE,
+            Sound.ENTITY_PHANTOM_AMBIENT, Sound.ENTITY_PHANTOM_SWOOP
+    };
+    // Dust (1,1,1) is "black" for the client; RealmPackets whitelists exactly this colour.
+    static final Particle.DustOptions BLACK = new Particle.DustOptions(Color.fromRGB(1, 1, 1), 1.0f);
+    static final Particle.DustOptions BLACK_TRAIL = new Particle.DustOptions(Color.fromRGB(1, 1, 1), 1.3f);
+
+    private final JavaPlugin plugin;
+    private final RealmState state;
+    private final Map<UUID, WorldBorder> borders = new HashMap<>();
+    private final Map<UUID, double[]> lastPos = new HashMap<>();
+    private final Map<UUID, PlayerProfile> originalProfiles = new HashMap<>();
+    private final Random rnd = new Random();
+    private final int auraCount;
+    private final int trailCount;
+    private int tick;
+
+    public RealmEffects(JavaPlugin plugin, RealmState state) {
+        this.plugin = plugin;
+        this.state = state;
+        this.auraCount = Math.max(0, plugin.getConfig().getInt("particles.aura-count", 5));
+        this.trailCount = Math.max(0, plugin.getConfig().getInt("particles.trail-count", 5));
+    }
+
+    @Override
+    public void run() {
+        tick++;
+        RealmState.Transitions tr = state.tick();
+        List<Player> actives = new ArrayList<>();
+        for (Player p : Bukkit.getOnlinePlayers()) if (state.isActive(p.getUniqueId())) actives.add(p);
+
+        for (Player p : tr.entered()) onEntered(p, actives);
+        for (Player p : tr.left()) onLeft(p, actives);
+
+        for (Player p : actives) {
+            if (tick % 40 == 0) { updateBorder(p); p.setPlayerTime(18000, false); }
+            if (tick % 20 == 0) ambient(p);
+        }
+        particles(actives);                 // every tick (was every 2nd) for a denser aura
+        if (tick % 2 == 0) reconcile(actives);
+    }
+
+    // ---- enter / leave -------------------------------------------------
+
+    private void onEntered(Player x, List<Player> actives) {
+        x.setPlayerTime(18000, false);   // fixed night, not relative
+        updateBorder(x);
+        applyShadowSkin(x);
+        x.updateInventory(); // RealmPackets hides armor in what the client gets
+        refreshTab(x);
+        for (Player y : actives) {
+            if (y == x) continue;
+            refresh(y, x);
+            refresh(x, y);
+        }
+    }
+
+    private void onLeft(Player x, List<Player> actives) {
+        x.resetPlayerTime();
+        x.setWorldBorder(null);
+        borders.remove(x.getUniqueId());
+        lastPos.remove(x.getUniqueId());
+        restoreSkin(x);
+        x.updateInventory(); // real armor back
+        refreshTab(x);
+        for (Player y : actives) {
+            if (y == x) continue;
+            refresh(y, x);                 // y must stop seeing x as a shadow
+            x.hidePlayer(state.hades, y);  // x is a normal player again, Hades players vanish from them
+        }
+    }
+
+    /** hide+show makes the client re-create the entity, so our packet rewriting is re-applied. */
+    private void refresh(Player viewer, Player target) {
+        viewer.hidePlayer(state.hades, target);
+        viewer.showPlayer(state.hades, target);
+    }
+
+    /**
+     * Own skin: the client only re-reads its own skin after a profile refresh, so we swap the
+     * server-side profile textures to the "null" skin while in Hades (nobody outside Hades can
+     * see a Hades player anyway) and restore the saved original on leaving.
+     */
+    private void applyShadowSkin(Player p) {
+        if (ShadowSkin.paperTextures() == null || originalProfiles.containsKey(p.getUniqueId())) return;
+        try {
+            originalProfiles.put(p.getUniqueId(), p.getPlayerProfile());
+            PlayerProfile shadow = Bukkit.createProfile(p.getUniqueId(), p.getName());
+            shadow.setProperty(ShadowSkin.paperTextures());
+            p.setPlayerProfile(shadow);
+        } catch (Exception ex) {
+            plugin.getLogger().warning("Shadow skin swap failed: " + ex);
+        }
+    }
+
+    private void restoreSkin(Player p) {
+        PlayerProfile orig = originalProfiles.remove(p.getUniqueId());
+        if (orig == null) return;
+        try { p.setPlayerProfile(orig); } catch (Exception ex) {
+            plugin.getLogger().warning("Skin restore failed: " + ex);
+        }
+    }
+
+    /**
+     * HadesMedallion hides Hades players from everybody. Using the same plugin key, we
+     * re-show them to other Hades players and keep them hidden from everyone else.
+     */
+    private void reconcile(List<Player> actives) {
+        for (Player t : actives) {
+            for (Player v : Bukkit.getOnlinePlayers()) {
+                if (v == t) continue;
+                if (state.isActive(v.getUniqueId())) {
+                    if (!v.canSee(t)) v.showPlayer(state.hades, t);
+                } else if (v.canSee(t)) {
+                    v.hidePlayer(state.hades, t);
+                }
+            }
+        }
+    }
+
+    // ---- red screen ----------------------------------------------------
+
+    private static final double BORDER_SIZE = 20_000_000;
+    private static final double BORDER_MARGIN = 100_000;
+
+    /**
+     * Red screen tint WITHOUT a visible border wall: the player gets a gigantic border whose
+     * nearest edge is 100,000 blocks away, with a warning distance equal to its size. The client
+     * shows the red vignette at ~99.5% (it scales with distance/warning) while the wall itself is
+     * far beyond render distance. Needs "Graphics: Fancy" on the client (vanilla vignette rule).
+     */
+    private void updateBorder(Player p) {
+        WorldBorder b = borders.computeIfAbsent(p.getUniqueId(), k -> {
+            WorldBorder w = Bukkit.createWorldBorder();
+            w.setSize(BORDER_SIZE);
+            w.setWarningDistance((int) BORDER_SIZE);
+            w.setWarningTime(0);
+            w.setDamageAmount(0);
+            w.setDamageBuffer(1_000_000);
+            return w;
+        });
+        Location l = p.getLocation();
+        b.setCenter(l.getX() + BORDER_MARGIN - BORDER_SIZE / 2, l.getZ());
+        p.setWorldBorder(b);
+    }
+
+    // ---- sounds --------------------------------------------------------
+
+    private void ambient(Player p) {
+        if (rnd.nextInt(100) >= 28) return;
+        Sound s = AMBIENT[rnd.nextInt(AMBIENT.length)];
+        Location l = p.getLocation().add(rnd.nextDouble() * 20 - 10, rnd.nextDouble() * 6 - 3, rnd.nextDouble() * 20 - 10);
+        // Only this player hears it; RealmPackets then muffles + echoes it like every other sound.
+        p.playSound(l, s, SoundCategory.AMBIENT, 1.4f, 0.8f + rnd.nextFloat() * 0.4f);
+    }
+
+    // ---- shadow particles ----------------------------------------------
+
+    private void particles(List<Player> actives) {
+        for (Player t : actives) {
+            Location l = t.getLocation();
+            double[] prev = lastPos.put(t.getUniqueId(), new double[]{l.getX(), l.getY(), l.getZ()});
+            boolean moved = prev != null && distSq(prev, l) > 0.0004;
+            for (Player v : actives) {
+                if (!v.getWorld().equals(l.getWorld())) continue;
+                // aura: hitbox + ~0.3 blocks in every direction
+                if (auraCount > 0) v.spawnParticle(Particle.DUST, l.getX(), l.getY() + 0.9, l.getZ(), auraCount, 0.55, 0.9, 0.55, 0, BLACK);
+                if (moved && trailCount > 0) v.spawnParticle(Particle.DUST, l.getX(), l.getY() + 0.15, l.getZ(), trailCount, 0.12, 0.05, 0.12, 0, BLACK_TRAIL);
+            }
+        }
+    }
+
+    private static double distSq(double[] a, Location l) {
+        double dx = a[0] - l.getX(), dy = a[1] - l.getY(), dz = a[2] - l.getZ();
+        return dx * dx + dy * dy + dz * dz;
+    }
+
+    // ---- no hurting other shadows --------------------------------------
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onDamage(EntityDamageByEntityEvent e) {
+        if (!(e.getEntity() instanceof Player victim) || !state.isActive(victim.getUniqueId())) return;
+        Entity d = e.getDamager();
+        if (d instanceof Projectile pr) {
+            ProjectileSource src = pr.getShooter();
+            if (src instanceof Entity se) d = se;
+        }
+        if (d instanceof Player attacker && state.isActive(attacker.getUniqueId())) e.setCancelled(true);
+    }
+
+    /** Hades overrides the chat name too: no rank prefix / rank colour / custom name while in Hades. */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onChat(AsyncChatEvent e) {
+        if (!plugin.getConfig().getBoolean("override-chat", true)) return;
+        Player p = e.getPlayer();
+        if (!state.isActive(p.getUniqueId())) return;
+        Component name = LegacyComponentSerializer.legacySection().deserialize(ShadowSkin.name(p.getName()));
+        e.renderer(ChatRenderer.viewerUnaware((src, dn, msg) ->
+                Component.text().append(name).append(Component.text(": ", NamedTextColor.DARK_GRAY)).append(msg).build()));
+    }
+
+    /** Re-sends the tab entry so RealmPackets swaps it for / back from the cursed name right away. */
+    private void refreshTab(Player p) {
+        try { p.playerListName(p.playerListName()); } catch (Exception ignored) {}
+    }
+
+    @EventHandler
+    public void onHeld(PlayerItemHeldEvent e) {
+        Player p = e.getPlayer();
+        if (!state.isActive(p.getUniqueId())) return;
+        state.setHeld(p.getUniqueId(), e.getNewSlot());
+        Bukkit.getScheduler().runTask(plugin, p::updateInventory);
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent e) {
+        originalProfiles.remove(e.getPlayer().getUniqueId());
+        borders.remove(e.getPlayer().getUniqueId());
+        lastPos.remove(e.getPlayer().getUniqueId());
+    }
+
+    public void shutdown() {
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            restoreSkin(p);
+            if (borders.containsKey(p.getUniqueId())) {
+                p.setWorldBorder(null);
+                p.resetPlayerTime();
+            }
+        }
+    }
+}
