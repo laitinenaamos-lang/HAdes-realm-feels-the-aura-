@@ -1,7 +1,0 @@
-name: HadesRealm
-version: 1.3.4
-main: com.example.hadesrealm.HadesRealmPlugin
-api-version: '1.21'
-depend: [HadesMedallion, ProtocolLib]
-softdepend: [LivesReputation]
-description: Shadow realm effects for players actively in Hades (true invis, out of combat).
