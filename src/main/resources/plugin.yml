@@ -1,0 +1,15 @@
+name: HadesRealm
+version: 1.4.5
+main: com.example.hadesrealm.HadesRealmPlugin
+api-version: '1.21'
+depend: [HadesMedallion, ProtocolLib]
+softdepend: [LivesReputation]
+description: Shadow realm effects for players actively in Hades (true invis, out of combat).
+commands:
+  lurker:
+    description: Spawn a test lurker in front of you (only while you are in Hades)
+    usage: /lurker
+    permission: hadesrealm.admin
+permissions:
+  hadesrealm.admin:
+    default: op
