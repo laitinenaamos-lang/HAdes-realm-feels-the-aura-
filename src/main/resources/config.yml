@@ -1,0 +1,54 @@
+# Account whose skin every Hades player gets (use a fully black skin account).
+skin-owner: drexmplex
+
+# Style of the Hades name (&-codes, max 8 chars incl. codes). "&4" = dark red, readable.
+# "&4&k" = dark red + scrambled (unreadable). Black version: "&0".
+name-prefix: "&4"
+
+# Show the other Hades players' name tags (no rank prefix / rank colour). false = no name tags at all.
+show-names: true
+
+particles:
+  aura-count: 5    # black dust around each Hades player, every tick
+  trail-count: 5   # extra dust at the feet while moving
+
+# Hades players chat under their cursed name (no rank prefix / rank colour / custom name from other plugins).
+override-chat: true
+
+# Also make your OWN body (third person / first-person arm) use the shadow skin. The client only does that after a
+# respawn-style refresh (one short loading flash per switch, at most once per 3 seconds). false = tab entry only.
+self-body-skin: true
+
+# Seconds to wait after entering/leaving Hades before the own-body skin refresh happens.
+body-refresh-delay-seconds: 1
+
+# Replace your own tab entry with the shadow skin while in Hades (packet only, no respawn).
+# If anything ever acts up on entering Hades, set this to false.
+self-skin: true
+
+# Hades (all its effects) only works while the player's reputation is BELOW this value.
+max-rep: 20
+
+# Warden heartbeat sound when entering and when leaving Hades.
+heartbeat: true
+
+# Black watchers: client-side shadow-skin figures that only the Hades player sees. They appear far away with a clear
+# line of sight and stare at you. One second after you look at them they walk away (cheapest path to somewhere you
+# can't see them from); if there is no path they sink into the nearest wall.
+lurkers:
+  enabled: true
+  max-per-player: 2
+  distance-min: 45            # blocks. The client only draws other players up to ~70 blocks at default settings,
+  distance-max: 55            # so keep this at or below that, or you will never see them
+  vanish-distance: 25         # you get this close (or closer) and they disappear instantly
+  spawn-gap-seconds: 10       # minimum wait before a second one appears while another is still around
+  look-radius-blocks: 6       # it counts as "seen" when it is within this many blocks of your crosshair (at its distance)
+  spawn-min-angle-degrees: 50 # normal spawns happen at least this far outside where you are looking
+  seen-seconds: 1.0           # how long they stay after you see them
+  flee-speed: 5.0             # multiplier of normal walking speed
+  first-delay-seconds: 15     # after entering Hades
+  interval-min-seconds: 30    # between one leaving and the next appearing
+  interval-max-seconds: 75
+  spawn-message-chance: 0.2   # chance (0-1) of a gray chat line when one appears
+  spawn-message: "the shadows shift, maybe there is something out there"
+  max-lurk-seconds: 90        # they give up if you never look
